@@ -1,40 +1,59 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useAuthStore } from './store';
 
 // Layouts
 import DashboardLayout from './layouts/DashboardLayout';
 import AuthLayout from './layouts/AuthLayout';
 
-// Public & Auth Pages
-import LandingPage from './pages/landing/LandingPage';
-import LoginPage from './pages/auth/LoginPage';
-import RegisterPage from './pages/auth/RegisterPage';
-import ForgotPasswordPage from './pages/auth/ForgotPasswordPage';
+// ─── Route-level Code Splitting ───────────────────────────────────────────────
+// Pages are lazy-loaded so each route ships in its own chunk. This keeps the
+// initial bundle small (heavy chart/plotly pages only load when visited).
+const LandingPage = lazy(() => import('./pages/landing/LandingPage'));
+const LoginPage = lazy(() => import('./pages/auth/LoginPage'));
+const RegisterPage = lazy(() => import('./pages/auth/RegisterPage'));
+const ForgotPasswordPage = lazy(() => import('./pages/auth/ForgotPasswordPage'));
 
-// Workspace & Application Pages
-import WorkspacePage from './pages/workspace/WorkspacePage';
-import ProjectsPage from './pages/projects/ProjectsPage';
-import ProjectDetailPage from './pages/projects/ProjectDetailPage';
-import DashboardPage from './pages/dashboard/DashboardPage';
+const WorkspacePage = lazy(() => import('./pages/workspace/WorkspacePage'));
+const ProjectsPage = lazy(() => import('./pages/projects/ProjectsPage'));
+const ProjectDetailPage = lazy(() => import('./pages/projects/ProjectDetailPage'));
+const DashboardPage = lazy(() => import('./pages/dashboard/DashboardPage'));
 
-// Data Management Pages
-import DatasetUploadPage from './pages/datasets/DatasetUploadPage';
-import DatasetExplorerPage from './pages/datasets/DatasetExplorerPage';
-import DataHealthPage from './pages/health/DataHealthPage';
+const DatasetUploadPage = lazy(() => import('./pages/datasets/DatasetUploadPage'));
+const DatasetExplorerPage = lazy(() => import('./pages/datasets/DatasetExplorerPage'));
+const DataHealthPage = lazy(() => import('./pages/health/DataHealthPage'));
 
-// AI & Analytics Tools
-import InsightsPage from './pages/insights/InsightsPage';
-import EDAPage from './pages/eda/EDAPage';
-import MLPage from './pages/ml/MLPage';
-import ForecastPage from './pages/forecasting/ForecastPage';
-import AnomalyPage from './pages/anomalies/AnomalyPage';
-import ChatPage from './pages/chat/ChatPage';
-import WhatIfPage from './pages/whatif/WhatIfPage';
-import RiskPage from './pages/risk/RiskPage';
-import ReportsPage from './pages/reports/ReportsPage';
-import SettingsPage from './pages/settings/SettingsPage';
+const InsightsPage = lazy(() => import('./pages/insights/InsightsPage'));
+const EDAPage = lazy(() => import('./pages/eda/EDAPage'));
+const MLPage = lazy(() => import('./pages/ml/MLPage'));
+const ForecastPage = lazy(() => import('./pages/forecasting/ForecastPage'));
+const AnomalyPage = lazy(() => import('./pages/anomalies/AnomalyPage'));
+const ChatPage = lazy(() => import('./pages/chat/ChatPage'));
+const WhatIfPage = lazy(() => import('./pages/whatif/WhatIfPage'));
+const RiskPage = lazy(() => import('./pages/risk/RiskPage'));
+const ReportsPage = lazy(() => import('./pages/reports/ReportsPage'));
+const SettingsPage = lazy(() => import('./pages/settings/SettingsPage'));
+
+// ─── Suspense Fallback ─────────────────────────────────────────────────────────
+function PageLoader() {
+  return (
+    <div style={{
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      height: '100%', minHeight: '60vh', flexDirection: 'column', gap: 14,
+    }}>
+      <div style={{
+        width: 42, height: 42, borderRadius: 12,
+        background: 'linear-gradient(135deg,#6366F1,#4F46E5)',
+        animation: 'spin 0.9s linear infinite',
+      }} />
+      <style>{`@keyframes spin { to { transform: rotate(360deg) } }`}</style>
+      <span style={{ color: '#6366F1', fontFamily: 'Inter,sans-serif', fontSize: '0.82rem', fontWeight: 600 }}>
+        Loading…
+      </span>
+    </div>
+  );
+}
 
 // ─── Auth Guards ───────────────────────────────────────────────────────────────
 function PrivateRoute({ children }: { children: React.ReactNode }) {
@@ -107,6 +126,7 @@ export default function App() {
         }}
       />
 
+      <Suspense fallback={<PageLoader />}>
       <Routes>
         {/* ── Landing Page (Public) ── */}
         <Route path="/" element={<LandingPage />} />
@@ -146,6 +166,7 @@ export default function App() {
         {/* Catch-all Route */}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      </Suspense>
     </BrowserRouter>
   );
 }
