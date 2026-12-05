@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { anomalyApi, datasetsApi } from '../../api/client';
 import {
   AlertTriangle, Activity, Play, Loader2,
-  CheckCircle2, Info, Database,
+  CheckCircle2, Info, Database, ChevronDown, ChevronRight,
+  TrendingDown, Zap,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -16,6 +17,9 @@ interface AnomalyResult {
   anomaly_row_indices: number[];
   anomaly_rows: Record<string, unknown>[];
   columns_used: string[];
+  anomaly_scores: Record<string, number>;
+  feature_contributions: Record<string, Record<string, number>>;
+  feature_anomaly_counts: Record<string, number>;
 }
 
 const METHODS = [
@@ -23,6 +27,20 @@ const METHODS = [
   { value: 'dbscan', label: 'DBSCAN' },
   { value: 'one_class_svm', label: 'One-Class SVM' },
 ];
+
+/** Severity label from the relative anomaly score (lower = more anomalous). */
+function scoreLabel(score: number | undefined, allScores: number[]): { label: string; color: string } {
+  if (score === undefined) return { label: '—', color: 'var(--color-text-muted)' };
+  if (allScores.length === 0) return { label: 'Anomaly', color: '#EF4444' };
+  const min = Math.min(...allScores);
+  const max = Math.max(...allScores);
+  if (max === min) return { label: 'Anomaly', color: '#EF4444' };
+  const rank = (score - min) / (max - min); // 0 = most anomalous
+  if (rank < 0.25) return { label: 'Critical', color: '#DC2626' };
+  if (rank < 0.5) return { label: 'High', color: '#EF4444' };
+  if (rank < 0.75) return { label: 'Medium', color: '#F59E0B' };
+  return { label: 'Low', color: '#10B981' };
+}
 
 export default function AnomalyPage() {
   const { id } = useParams<{ id: string }>();
@@ -35,6 +53,7 @@ export default function AnomalyPage() {
   const [result, setResult] = useState<AnomalyResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
+  const [expandedRow, setExpandedRow] = useState<number | null>(null);
 
   const loadDatasets = async () => {
     if (!projectId) return;
@@ -59,6 +78,7 @@ export default function AnomalyPage() {
       setRunning(true);
       const res = await anomalyApi.detect(dsId, m, c);
       setResult(res.data);
+      setExpandedRow(null);
     } catch (err: any) {
       setResult(null);
       toast.error(err.response?.data?.detail || 'Anomaly detection failed');
@@ -84,6 +104,22 @@ export default function AnomalyPage() {
     ? Object.keys(result.anomaly_rows[0])
     : [];
 
+  // Flatten all anomaly scores for relative severity ranking
+  const allScores = useMemo(
+    () => (result ? Object.values(result.anomaly_scores) : []),
+    [result],
+  );
+
+  // Feature anomaly frequency sorted descending (for the bar chart)
+  const featureFreqSorted = useMemo(() => {
+    if (!result?.feature_anomaly_counts) return [];
+    return Object.entries(result.feature_anomaly_counts)
+      .filter(([, v]) => v > 0)
+      .sort((a, b) => b[1] - a[1]);
+  }, [result]);
+
+  const maxFreq = featureFreqSorted[0]?.[1] || 1;
+
   return (
     <div style={{ width: '100%', paddingBottom: 60 }}>
       {/* Header */}
@@ -94,10 +130,10 @@ export default function AnomalyPage() {
               <AlertTriangle size={14} /> Anomaly Detection Engine
             </div>
             <h1 className="heading-1" style={{ marginBottom: 4, color: 'var(--color-text-primary)' }}>
-              Statistical Outlier Detection
+              Explainable Outlier Detection
             </h1>
             <p style={{ color: 'var(--color-text-secondary)', fontSize: '0.88rem' }}>
-              Detect anomalous records in your uploaded datasets using Isolation Forest, DBSCAN, or One-Class SVM.
+              Detect anomalous records and see exactly which features drive each outlier.
             </p>
           </div>
         </div>
@@ -162,6 +198,7 @@ export default function AnomalyPage() {
           {/* Results */}
           {result && (
             <>
+              {/* Stat cards */}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 18, marginBottom: 24 }}>
                 <div className="glass-card" style={{ padding: 20 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--color-text-muted)', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', marginBottom: 8 }}>
@@ -194,12 +231,52 @@ export default function AnomalyPage() {
                 </div>
               </div>
 
+              {/* Feature Anomaly Frequency chart */}
+              {featureFreqSorted.length > 0 && (
+                <div className="glass-card" style={{ padding: 24, marginBottom: 24 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                    <TrendingDown size={16} style={{ color: 'var(--color-primary)' }} />
+                    <h3 style={{ fontSize: '1rem', fontWeight: 800, color: 'var(--color-text-primary)', margin: 0 }}>
+                      Feature Anomaly Frequency
+                    </h3>
+                  </div>
+                  <p style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)', margin: '4px 0 18px 0' }}>
+                    Number of outliers each feature contributes to (sorted by impact).
+                  </p>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    {featureFreqSorted.map(([col, count]) => (
+                      <div key={col} style={{ display: 'grid', gridTemplateColumns: '160px 1fr 50px', alignItems: 'center', gap: 12 }}>
+                        <div style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--color-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={col}>
+                          {col}
+                        </div>
+                        <div style={{ height: 10, background: 'var(--color-border)', borderRadius: 6, overflow: 'hidden' }}>
+                          <div
+                            style={{
+                              width: `${(count / maxFreq) * 100}%`,
+                              height: '100%',
+                              background: 'linear-gradient(90deg, #6366F1, #EF4444)',
+                              borderRadius: 6,
+                              transition: 'width 0.3s ease',
+                            }}
+                          />
+                        </div>
+                        <div style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--color-text-primary)', textAlign: 'right' }}>
+                          {count}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Anomalous records table */}
               <div className="glass-card" style={{ padding: 24 }}>
                 <h3 style={{ fontSize: '1rem', fontWeight: 800, color: 'var(--color-text-primary)', marginBottom: 4 }}>
-                  Anomalous Records ({result.anomaly_rows.length} shown)
+                  Anomalous Records ({result.anomaly_rows.length} shown, ranked by severity)
                 </h3>
                 <p style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)', marginBottom: 16 }}>
                   Analyzed across {result.columns_used.length} numeric column(s): {result.columns_used.join(', ')}
+                  <br />Click a row to see which features make it anomalous.
                 </p>
 
                 {result.anomaly_rows.length === 0 ? (
@@ -211,7 +288,10 @@ export default function AnomalyPage() {
                     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem' }}>
                       <thead>
                         <tr>
+                          <th style={{ textAlign: 'left', padding: '8px 10px', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)', fontWeight: 700 }}></th>
                           <th style={{ textAlign: 'left', padding: '8px 10px', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)', fontWeight: 700 }}>#</th>
+                          <th style={{ textAlign: 'left', padding: '8px 10px', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)', fontWeight: 700 }}>Severity</th>
+                          <th style={{ textAlign: 'left', padding: '8px 10px', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)', fontWeight: 700 }}>Score</th>
                           {anomalyColumns.map(col => (
                             <th key={col} style={{ textAlign: 'left', padding: '8px 10px', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)', fontWeight: 700, whiteSpace: 'nowrap' }}>
                               {col}
@@ -220,16 +300,78 @@ export default function AnomalyPage() {
                         </tr>
                       </thead>
                       <tbody>
-                        {result.anomaly_rows.map((row, i) => (
-                          <tr key={i}>
-                            <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>{i + 1}</td>
-                            {anomalyColumns.map(col => (
-                              <td key={col} style={{ padding: '8px 10px', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-secondary)', whiteSpace: 'nowrap' }}>
-                                {row[col] === null || row[col] === undefined ? '—' : String(row[col])}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
+                        {result.anomaly_rows.map((row, i) => {
+                          const realIdx = result.anomaly_row_indices[i];
+                          const score = result.anomaly_scores[String(realIdx)];
+                          const { label, color } = scoreLabel(score, allScores);
+                          const contribs = result.feature_contributions[String(realIdx)] || {};
+                          const isOpen = expandedRow === i;
+                          return (
+                            <Fragment key={i}>
+                              <tr
+                                onClick={() => setExpandedRow(isOpen ? null : i)}
+                                style={{ cursor: 'pointer' }}
+                              >
+                                <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
+                                  {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                                </td>
+                                <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>{i + 1}</td>
+                                <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--color-border)', fontWeight: 700, color }}>
+                                  {label}
+                                </td>
+                                <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--color-border)', fontFamily: 'monospace', color: 'var(--color-text-secondary)' }}>
+                                  {score !== undefined ? score.toFixed(3) : '—'}
+                                </td>
+                                {anomalyColumns.map(col => (
+                                  <td key={col} style={{ padding: '8px 10px', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-secondary)', whiteSpace: 'nowrap' }}>
+                                    {row[col] === null || row[col] === undefined ? '—' : String(row[col])}
+                                  </td>
+                                ))}
+                              </tr>
+                              {isOpen && (
+                                <tr>
+                                  <td colSpan={anomalyColumns.length + 4} style={{ padding: '12px 16px', background: 'rgba(99,102,241,0.05)', borderBottom: '1px solid var(--color-border)' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+                                      <Zap size={14} style={{ color: 'var(--color-primary)' }} />
+                                      <span style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--color-text-primary)' }}>
+                                        Why is this row anomalous? — Top contributing features
+                                      </span>
+                                    </div>
+                                    {Object.keys(contribs).length === 0 ? (
+                                      <span style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
+                                        No dominant feature deviation detected.
+                                      </span>
+                                    ) : (
+                                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                                        {Object.entries(contribs).map(([feat, dev]) => (
+                                          <span
+                                            key={feat}
+                                            style={{
+                                              display: 'inline-flex',
+                                              alignItems: 'center',
+                                              gap: 8,
+                                              padding: '6px 12px',
+                                              borderRadius: 8,
+                                              background: 'var(--color-bg-secondary, rgba(255,255,255,0.5))',
+                                              border: '1px solid var(--color-border)',
+                                              fontSize: '0.78rem',
+                                            }}
+                                          >
+                                            <span style={{ fontWeight: 700, color: 'var(--color-text-primary)' }}>{feat}</span>
+                                            <span style={{ color: 'var(--color-text-muted)' }}>dev</span>
+                                            <span style={{ fontFamily: 'monospace', fontWeight: 600, color: dev > 2 ? '#EF4444' : dev > 1 ? '#F59E0B' : '#10B981' }}>
+                                              {dev.toFixed(2)}σ
+                                            </span>
+                                          </span>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </td>
+                                </tr>
+                              )}
+                            </Fragment>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
