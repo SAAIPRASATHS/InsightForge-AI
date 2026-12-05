@@ -49,6 +49,107 @@ class StorageService:
             path.unlink()
             logger.info(f"Deleted file: {file_path}")
 
+    def validate_dataset_file(
+        self,
+        file_content: bytes,
+        file_type: str,
+        filename: str = "",
+    ) -> dict:
+        """
+        Pre-flight validation of an uploaded dataset *before* it is persisted.
+
+        Returns a dict with shape info (rows, columns, sheet names for Excel).
+        Raises ValueError with a user-facing message for any of:
+          - empty file (0 bytes)
+          - unparseable content for the declared type
+          - duplicate column names (after stripping whitespace)
+          - no data rows (headers only / blank lines)
+        """
+        if not file_content or len(file_content) == 0:
+            raise ValueError("Uploaded file is empty (0 bytes).")
+
+        if not DATA_DEPS_AVAILABLE:
+            raise ValueError("Data analysis dependencies (pandas) are not available.")
+
+        import io
+
+        ftype = file_type.lower()
+        try:
+            if ftype == "csv":
+                df = pd.read_csv(io.BytesIO(file_content), low_memory=False)
+                # pandas silently mangles duplicate headers ("a", "a" -> "a", "a.1"),
+                # so read the raw header row separately to detect true duplicates.
+                header_row = pd.read_csv(
+                    io.BytesIO(file_content), header=None, nrows=1, low_memory=False
+                )
+                raw_headers = header_row.iloc[0].tolist() if len(header_row) else []
+                sheets = None
+            elif ftype in ("excel", "xlsx", "xls"):
+                engine = "openpyxl" if ftype in ("excel", "xlsx") else "xlrd"
+                xls = pd.ExcelFile(io.BytesIO(file_content), engine=engine)
+                sheets = xls.sheet_names
+                df = pd.read_excel(xls, sheet_name=0)
+                header_row = pd.read_excel(xls, sheet_name=0, header=None, nrows=1)
+                raw_headers = header_row.iloc[0].tolist() if len(header_row) else []
+            elif ftype == "json":
+                df = pd.read_json(io.BytesIO(file_content))
+                raw_headers = list(df.columns)
+                sheets = None
+            elif ftype == "sqlite":
+                # SQLite validation requires a real file path; defer to load_dataframe.
+                import tempfile
+                with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
+                    tmp.write(file_content)
+                    tmp_path = tmp.name
+                try:
+                    df = self._load_sqlite(Path(tmp_path))
+                finally:
+                    Path(tmp_path).unlink(missing_ok=True)
+                raw_headers = list(df.columns)
+                sheets = None
+            else:
+                raise ValueError(f"Unsupported file type for validation: {file_type}")
+        except ValueError:
+            raise
+        except Exception as e:
+            raise ValueError(
+                f"Could not parse {filename or 'file'} as {ftype}: {str(e)}"
+            )
+
+        if df is None or len(df.columns) == 0:
+            raise ValueError("File contains no columns.")
+
+        # Normalize column names and detect duplicates from the raw header row
+        cols = [str(c).strip() for c in raw_headers]
+        seen = set()
+        duplicates = []
+        for c in cols:
+            if c in seen:
+                duplicates.append(c)
+            seen.add(c)
+        if duplicates:
+            raise ValueError(
+                f"Duplicate column name(s) detected: {sorted(set(duplicates))}. "
+                "Each column must have a unique name."
+            )
+
+        # Drop fully-empty rows (mirrors load_dataframe) before checking row count
+        df = df.dropna(how="all")
+        if len(df) == 0:
+            raise ValueError(
+                "File contains a header but no usable data rows "
+                "(all rows are blank or entirely missing values)."
+            )
+
+        result = {
+            "rows": int(len(df)),
+            "columns": int(len(cols)),
+            "column_names": cols,
+        }
+        if sheets is not None:
+            result["sheets"] = sheets
+        return result
+
     def load_dataframe(self, file_path: str, file_type: str) -> pd.DataFrame:
         """Load a dataset file into a pandas DataFrame with robust parsing."""
         path = Path(file_path)
@@ -95,14 +196,10 @@ class StorageService:
         # Drop rows that are completely empty / all NaN
         df = df.dropna(how="all").reset_index(drop=True)
 
-        # Print required Step 1 debug output immediately after reading
-        print("\n=== [DATASET LOAD DEBUG] ===")
-        print(f"File: {path.name}")
-        print(f"Shape: {df.shape}")
-        print(f"Columns: {list(df.columns)}")
-        print(f"Data Types:\n{df.dtypes}")
-        print(f"Head (first 5 rows):\n{df.head(5)}")
-        print("============================\n")
+        logger.debug(
+            f"Loaded {path.name}: shape={df.shape}, "
+            f"columns={list(df.columns)}, dtypes={dict(df.dtypes)}"
+        )
 
         if len(df) == 0:
             raise ValueError("Uploaded dataset contains no valid data rows (file is empty or contains only blank lines/headers).")

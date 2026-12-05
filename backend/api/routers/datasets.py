@@ -72,6 +72,20 @@ async def upload_dataset(
     elif file_type in ("db", "sqlite"):
         file_type = "sqlite"
 
+    # Pre-flight validation: reject empty / malformed / duplicate-column files
+    # BEFORE persisting them. Catches bad uploads at the API boundary.
+    try:
+        validation = storage_service.validate_dataset_file(file_content, file_type, file.filename or "")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    sheets = validation.get("sheets")
+    if sheets and len(sheets) > 1:
+        logger.info(
+            f"Multi-sheet Excel uploaded ({len(sheets)} sheets): {sheets}. "
+            "Processing first sheet only."
+        )
+
     # Save file
     file_path = storage_service.save_upload(file_content, file.filename, project_id)
     dataset_name = name or Path(file.filename).stem
@@ -319,3 +333,8 @@ async def run_full_pipeline(
             if dataset:
                 dataset.status = DatasetStatus.ERROR
                 await db.commit()
+            # Clean up the orphaned uploaded file so bad uploads don't leak disk space.
+            try:
+                storage_service.delete_file(file_path)
+            except Exception as del_err:
+                logger.warning(f"Failed to delete orphaned file {file_path}: {del_err}")
