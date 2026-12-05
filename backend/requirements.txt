@@ -78,3 +78,7 @@ slowapi==0.1.9
 celery==5.4.0
 tenacity==9.0.0
 orjson==3.10.12
+
+# --- Testing ---
+pytest==9.2.0
+pytest-asyncio==1.5.0
